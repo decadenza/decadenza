@@ -2,7 +2,7 @@ name: Update GitHub Stats
 
 on:
   schedule:
-    - cron: "42 18 * * 0"
+    - cron: "42 18 * * 0" # Sundays at 18:42 UTC
   workflow_dispatch:
 
 permissions:
@@ -14,53 +14,67 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Fetch official GraphQL stats & render SVG
+      - name: Fetch GitHub stats and render SVG
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           node -e '
           const fs = require("fs");
-          const query = `query($login: String!, $cursor: String) {
+          const statsQuery = `query($login: String!, $cursor: String) {
             user(login: $login) {
               followers { totalCount }
               pullRequests { totalCount }
               issues { totalCount }
-              contributionsCollection { totalCommitContributions }
+              contributionsCollection {
+                totalCommitContributions
+                contributionYears
+              }
               repositories(first: 100, after: $cursor, ownerAffiliations: OWNER, isFork: false) {
                 nodes { stargazerCount }
                 pageInfo { hasNextPage endCursor }
               }
             }
           }`;
+          const contributionsQuery = `query($login: String!, $from: DateTime!, $to: DateTime!) {
+            user(login: $login) {
+              contributionsCollection(from: $from, to: $to) {
+                contributionCalendar { totalContributions }
+              }
+            }
+          }`;
+
+          async function graphql(query, variables) {
+            const response = await fetch("https://api.github.com/graphql", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${process.env.GH_TOKEN}`,
+                "Content-Type": "application/json"
+              },
+              body: JSON.stringify({ query, variables })
+            });
+
+            if (!response.ok) {
+              throw new Error(`GitHub API returned HTTP ${response.status}`);
+            }
+
+            const result = await response.json();
+            if (result.errors?.length) {
+              throw new Error(result.errors.map(error => error.message).join("; "));
+            }
+            if (!result.data?.user) {
+              throw new Error("GitHub user not found");
+            }
+            return result.data.user;
+          }
 
           async function main() {
+            const login = "decadenza";
             let cursor = null;
             let stars = 0;
             let user;
 
             do {
-              const response = await fetch("https://api.github.com/graphql", {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${process.env.GH_TOKEN}`,
-                  "Content-Type": "application/json"
-                },
-                body: JSON.stringify({ query, variables: { login: "decadenza", cursor } })
-              });
-
-              if (!response.ok) {
-                throw new Error(`GitHub API returned HTTP ${response.status}`);
-              }
-
-              const result = await response.json();
-              if (result.errors?.length) {
-                throw new Error(result.errors.map(error => error.message).join("; "));
-              }
-              user = result.data?.user;
-              if (!user) {
-                throw new Error("GitHub user not found");
-              }
-
+              user = await graphql(statsQuery, { login, cursor });
               stars += user.repositories.nodes.reduce((sum, repo) => sum + repo.stargazerCount, 0);
               const pageInfo = user.repositories.pageInfo;
               if (pageInfo.hasNextPage && !pageInfo.endCursor) {
@@ -69,15 +83,65 @@ jobs:
               cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
             } while (cursor);
 
+            let contributions = 0;
+            for (const year of user.contributionsCollection.contributionYears) {
+              const yearlyUser = await graphql(contributionsQuery, {
+                login,
+                from: `${year}-01-01T00:00:00Z`,
+                to: `${year}-12-31T23:59:59Z`
+              });
+              contributions += yearlyUser.contributionsCollection.contributionCalendar.totalContributions;
+            }
+
+            const format = value => value.toLocaleString("en-US");
             const commits = user.contributionsCollection.totalCommitContributions;
             const prs = user.pullRequests.totalCount;
             const issues = user.issues.totalCount;
+            const followers = user.followers.totalCount;
 
-            const svg = `<svg width="460" height="140" xmlns="http://www.w3.org/2000/svg">
-              <rect width="100%" height="100%" rx="10" fill="#1a1b27"/>
-              <text x="24" y="38" fill="#70a5fd" font-family="system-ui, sans-serif" font-size="18" font-weight="700">decadenza — GitHub Stats</text>
-              <text x="24" y="72" fill="#a9b1d6" font-family="system-ui, sans-serif" font-size="14">Total Stars: ${stars}   |   Commits (1y): ${commits}</text>
-              <text x="24" y="102" fill="#a9b1d6" font-family="system-ui, sans-serif" font-size="14">Pull Requests: ${prs}   |   Issues: ${issues}   |   Followers: ${user.followers.totalCount}</text>
+            const svg = `<svg width="540" height="240" viewBox="0 0 540 240" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title description">
+              <title id="title">decadenza GitHub Stats</title>
+              <desc id="description">Stars: ${stars}. Total contributions: ${contributions}. Commits in the past year: ${commits}. Pull requests: ${prs}. Issues: ${issues}. Followers: ${followers}.</desc>
+              <defs>
+                <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#1a1b27"/>
+                  <stop offset="100%" stop-color="#24283b"/>
+                </linearGradient>
+                <linearGradient id="highlight" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#304a77"/>
+                  <stop offset="100%" stop-color="#35375f"/>
+                </linearGradient>
+              </defs>
+              <rect x="1" y="1" width="538" height="238" rx="16" fill="url(#background)" stroke="#414868"/>
+              <circle cx="34" cy="34" r="5" fill="#7aa2f7"/>
+              <text x="48" y="40" fill="#c0caf5" font-family="system-ui, sans-serif" font-size="18" font-weight="700">decadenza</text>
+              <text x="28" y="63" fill="#9aa5ce" font-family="system-ui, sans-serif" font-size="12">GitHub activity at a glance</text>
+
+              <g font-family="system-ui, sans-serif">
+                <rect x="28" y="80" width="152" height="62" rx="10" fill="url(#highlight)" stroke="#7aa2f7"/>
+                <text x="40" y="101" fill="#c0caf5" font-size="11">CONTRIBUTIONS</text>
+                <text x="40" y="128" fill="#ffffff" font-size="22" font-weight="700">${format(contributions)}</text>
+
+                <rect x="194" y="80" width="152" height="62" rx="10" fill="#292e42"/>
+                <text x="206" y="101" fill="#9aa5ce" font-size="11">STARS</text>
+                <text x="206" y="128" fill="#e0af68" font-size="22" font-weight="700">${format(stars)}</text>
+
+                <rect x="360" y="80" width="152" height="62" rx="10" fill="#292e42"/>
+                <text x="372" y="101" fill="#9aa5ce" font-size="11">COMMITS · 1Y</text>
+                <text x="372" y="128" fill="#9ece6a" font-size="22" font-weight="700">${format(commits)}</text>
+
+                <rect x="28" y="154" width="152" height="62" rx="10" fill="#292e42"/>
+                <text x="40" y="175" fill="#9aa5ce" font-size="11">PULL REQUESTS</text>
+                <text x="40" y="202" fill="#bb9af7" font-size="22" font-weight="700">${format(prs)}</text>
+
+                <rect x="194" y="154" width="152" height="62" rx="10" fill="#292e42"/>
+                <text x="206" y="175" fill="#9aa5ce" font-size="11">ISSUES</text>
+                <text x="206" y="202" fill="#7dcfff" font-size="22" font-weight="700">${format(issues)}</text>
+
+                <rect x="360" y="154" width="152" height="62" rx="10" fill="#292e42"/>
+                <text x="372" y="175" fill="#9aa5ce" font-size="11">FOLLOWERS</text>
+                <text x="372" y="202" fill="#f7768e" font-size="22" font-weight="700">${format(followers)}</text>
+              </g>
             </svg>`;
             fs.writeFileSync("stats.svg", svg);
           }
